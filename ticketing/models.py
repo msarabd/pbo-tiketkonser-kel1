@@ -122,8 +122,9 @@ class Event(BaseModel):
 # ==============================================================================
 class TicketCategory(BaseModel):
     """
-    [OOP - INHERITANCE]
+    [OOP - INHERITANCE & ENKAPSULASI]
     Mewarisi BaseModel. Mengelola jenis kategori tiket, kuota alokasi, dan harga satuan.
+    Memvalidasi ketersediaan tiket berdasarkan sisa kuota dan jadwal event induk.
     """
     event = models.ForeignKey(Event, on_delete=models.CASCADE)
     nama_kategori = models.CharField(max_length=100)
@@ -137,9 +138,21 @@ class TicketCategory(BaseModel):
     def is_available(self):
         """
         [OOP - ENKAPSULASI]
-        Menyediakan status ketersediaan kuota tanpa memperbolehkan manipulasi kuota dari luar secara langsung.
+        Tiket hanya dianggap tersedia jika kuota masih tersisa DAN konser belum expired.
         """
-        return self.kuota > 0
+        return self.kuota > 0 and self.event.time_status != "EXPIRED"
+
+    @property
+    def status_ketersediaan(self):
+        """
+        [OOP - ENKAPSULASI]
+        Menyediakan status kategori tiket secara eksplisit untuk layer view dan template.
+        """
+        if self.event.time_status == "EXPIRED":
+            return "EXPIRED"
+        if self.kuota <= 0:
+            return "HABIS"
+        return "TERSEDIA"
 
     def __str__(self):
         return f"{self.nama_kategori} ({self.event.nama_konser})"

@@ -43,32 +43,51 @@
             </thead>
             <tbody style="font-size: 0.88rem;">
                 {% for category in categories %}
-                <tr>
-                    <td class="ps-3 fw-bold text-white">{{ category.event.nama_konser }}</td>
+                <tr class="{% if category.status_ketersediaan == 'EXPIRED' %}opacity-75{% endif %}">
+                    <td class="ps-3 fw-bold text-white">
+                        {{ category.event.nama_konser }}
+                        {% if category.status_ketersediaan == 'EXPIRED' %}
+                            <small class="d-block text-secondary fw-normal">Selesai: {{ category.event.tanggal|date:"d M Y" }}</small>
+                        {% endif %}
+                    </td>
                     <td>
                         <span class="badge border" style="background-color: #27272a; color: #FF8C00; border-color: #3f3f46 !important;">
                             {{ category.nama_kategori }}
                         </span>
                     </td>
                     <td class="fw-bold text-light">Rp {{ category.harga|intcomma }}</td>
-                    <td class="text-center fw-semibold {% if category.kuota == 0 %}text-danger{% else %}text-secondary{% endif %}">
+                    <td class="text-center fw-semibold {% if category.status_ketersediaan == 'EXPIRED' %}text-muted{% elif category.kuota == 0 %}text-danger{% else %}text-secondary{% endif %}">
                         {{ category.kuota }}
                     </td>
                     <td class="text-center fw-bold" style="color: #FF8C00;">
                         {{ category.total_terjual|default:0 }}
                     </td>
                     <td class="text-center">
-                        {% if category.is_available %}
-                            <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">TERSEDIA</span>
+                        {% if category.status_ketersediaan == 'EXPIRED' %}
+                            <span class="badge border border-secondary px-2 py-1" style="background-color: #1f1f23; color: #9ca3af;" title="Konser telah lewat hari pelaksanaan">
+                                <i class="bi bi-clock-history me-1"></i>EXPIRED
+                            </span>
+                        {% elif category.status_ketersediaan == 'HABIS' %}
+                            <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1">
+                                HABIS (SOLD OUT)
+                            </span>
                         {% else %}
-                            <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1">HABIS (SOLD OUT)</span>
+                            <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
+                                TERSEDIA
+                            </span>
                         {% endif %}
                     </td>
                     <td class="text-end pe-3">
                         <div class="d-inline-flex gap-1">
-                            <a href="{% url 'dashboard:edit_ticket_kategory' category.id %}" class="btn btn-sm btn-outline-warning py-1 px-2 border-0" title="Edit Kategori">
-                                <i class="bi bi-pencil-square fs-6"></i>
-                            </a>
+                            {% if category.status_ketersediaan != 'EXPIRED' %}
+                                <a href="{% url 'dashboard:edit_ticket_kategory' category.id %}" class="btn btn-sm btn-outline-warning py-1 px-2 border-0" title="Edit Kategori">
+                                    <i class="bi bi-pencil-square fs-6"></i>
+                                </a>
+                            {% else %}
+                                <button class="btn btn-sm btn-outline-secondary py-1 px-2 border-0" title="Kategori sudah kadaluarsa (tidak dapat diedit)" disabled>
+                                    <i class="bi bi-lock-fill fs-6"></i>
+                                </button>
+                            {% endif %}
                             <a href="{% url 'dashboard:hapus_ticket_kategory' category.id %}" class="btn btn-sm btn-outline-danger py-1 px-2 border-0" title="Hapus Kategori" onclick="return confirm('Hapus tier tiket ini?');">
                                 <i class="bi bi-trash3 fs-6"></i>
                             </a>
