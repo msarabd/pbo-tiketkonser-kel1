@@ -264,9 +264,16 @@ class DeleteForumMessageView(LoginRequiredMixin, IsNotAdminMixin, View):
 
 class ChooseFriendConcertView(LoginRequiredMixin, IsNotAdminMixin, View):
     def get(self, request):
-        user_events = Event.objects.filter(ticketcategory__orderitem__order__user=request.user, ticketcategory__orderitem__order__status='PAID').distinct()
+        hari_ini = timezone.now().date()
+        
+        # Filter konser: user telah membayar dan tanggal konser belum lewat hari ini
+        user_events = Event.objects.filter(
+            ticketcategory__orderitem__order__user=request.user,
+            ticketcategory__orderitem__order__status='PAID',
+            tanggal__date__gte=hari_ini
+        ).distinct().order_by('tanggal')
+        
         return render(request, 'ticketing/choose_friend_concert.html', {'events': user_events})
-
 
 class CancelOrderView(LoginRequiredMixin, IsNotAdminMixin, View):
     def post(self, request, order_id):
