@@ -2,10 +2,8 @@ import json
 import re
 import sys
 import random
-import requests
 import pytesseract
 from PIL import Image
-from decouple import config
 from django.utils import timezone
 from django.shortcuts import render, redirect, get_object_or_404
 from django.views import View
@@ -15,23 +13,33 @@ from django.contrib.auth.views import LoginView
 from django.contrib.auth import login
 from django.contrib import messages
 from django.http import JsonResponse
-from django.urls import reverse_lazy, reverse
+from django.urls import reverse
+
+from core.exceptions import KonserKUException, NotificationDeliveryException
 from .models import UserProfile, FriendRequest, User
 from .forms import (
-    UserProfileForm, 
-    CustomUserCreationForm, 
-    UserEditForm, 
-    MultiLoginForm, 
-    ForgotPasswordForm, 
+    UserProfileForm,
+    CustomUserCreationForm,
+    UserEditForm,
+    MultiLoginForm,
+    ForgotPasswordForm,
     ResetPasswordForm
 )
 from ticketing.models import Event, OrderItem
-from .services import LocationService, SwipeMatchingService
+from .services import (
+    LocationService,
+    SwipeMatchingService,
+    VibeAndDistanceMatchingStrategy,
+    FonnteWhatsAppNotifier,
+    FriendRequestService,
+)
 
 if sys.platform.startswith('win'):
     pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 
+
 class CustomLoginView(LoginView):
+    """[OOP - INHERITANCE & POLIMORFISME] Mewarisi LoginView dan meng-override get_success_url."""
     template_name = 'registration/login.html'
     form_class = MultiLoginForm
 
@@ -39,43 +47,38 @@ class CustomLoginView(LoginView):
         if self.request.user.is_staff or self.request.user.is_superuser:
             return str(reverse('dashboard:index'))
         return str(reverse('event_list'))
-    
+
+
 class RegisterView(CreateView):
+    """[OOP - INHERITANCE | SOLID - DIP | EXCEPTION HANDLING]"""
     form_class = CustomUserCreationForm
     template_name = 'registration/register.html'
-    
+
     def form_valid(self, form):
         user = form.save(commit=False)
-        user.is_active = False 
-        
+        user.is_active = False
+
         otp = str(random.randint(100000, 999999))
         user.otp_code = otp
         user.otp_created_at = timezone.now()
-        user.save() 
+        user.save()
 
-        fonnte_token = config('FONNTE_TOKEN') 
+        # [SOLID - SRP & DIP | EXCEPTION HANDLING] Pengiriman WA didelegasikan ke notifier
+        notifier = FonnteWhatsAppNotifier()
         try:
-            response = requests.post(
-                'https://api.fonnte.com/send',
-                headers={
-                    'Authorization': fonnte_token
-                },
-                data={
-                    'target': user.no_hp,
-                    'message': f'Kode OTP KonserKU kamu adalah {otp}. Berlaku selama 5 menit.'
-                }
+            notifier.send(
+                target=user.no_hp,
+                message=f'Kode OTP KonserKU kamu adalah {otp}. Berlaku selama 5 menit.'
             )
-            response_data = response.json()
-            if not response_data.get('status'):
-                messages.warning(self.request, f"Gagal mengirim pesan WA: {response_data.get('reason', 'Alasan tidak diketahui')}")
-        except Exception as e:
-            messages.error(self.request, f"Terjadi kesalahan sistem saat menghubungi API WhatsApp: {str(e)}")
+        except NotificationDeliveryException as e:
+            messages.warning(self.request, e.message)
 
         self.request.session['verify_user_id'] = str(user.id)
         return redirect('accounts:verify_wa')
 
 
 class VerifyOTPView(View):
+    """[OOP - INHERITANCE] Mewarisi Django View untuk menangani GET dan POST OTP."""
     def get(self, request):
         if 'verify_user_id' not in request.session:
             return redirect('accounts:register')
@@ -85,7 +88,7 @@ class VerifyOTPView(View):
         user_id = request.session.get('verify_user_id')
         if not user_id:
             return redirect('accounts:register')
-            
+
         otp_input = request.POST.get('otp')
         user = get_object_or_404(User, id=user_id)
 
@@ -93,7 +96,7 @@ class VerifyOTPView(View):
             time_diff = timezone.now() - user.otp_created_at
             if time_diff.total_seconds() > 300:
                 messages.error(request, "Kode OTP kedaluwarsa. Silakan daftar ulang.")
-                user.delete() 
+                user.delete()
                 del request.session['verify_user_id']
                 return redirect('accounts:register')
 
@@ -101,18 +104,21 @@ class VerifyOTPView(View):
             user.otp_code = None
             user.save()
             del request.session['verify_user_id']
-            
+
             login(request, user)
             messages.success(request, "Nomor WhatsApp berhasil diverifikasi! Selamat datang di KonserKU.")
-            return redirect('event_list') 
-            
+            return redirect('event_list')
+
         messages.error(request, "Kode OTP salah. Silakan coba lagi.")
         return render(request, 'registration/verify_wa.html')
 
+
 class ProfileView(LoginRequiredMixin, View):
+    """[OOP - MULTIPLE INHERITANCE] Menggabungkan LoginRequiredMixin dan View."""
     def get(self, request):
         profile, _ = UserProfile.objects.get_or_create(user=request.user)
         return render(request, 'accounts/profile.html', {'profile': profile})
+
 
 class EditProfileView(LoginRequiredMixin, View):
     def get(self, request):
@@ -140,7 +146,9 @@ class EditProfileView(LoginRequiredMixin, View):
             'form': profile_form
         })
 
+
 class SwipeFriendsView(LoginRequiredMixin, TemplateView):
+    """[OOP - INHERITANCE & POLIMORFISME] Meng-override dispatch dan get_context_data."""
     template_name = 'accounts/swipe_friends.html'
 
     def dispatch(self, request, *args, **kwargs):
@@ -169,9 +177,20 @@ class SwipeFriendsView(LoginRequiredMixin, TemplateView):
         context['show_tutorial'] = not profile.tutorial_seen_events.filter(id=event.id).exists()
         return context
 
+
 class ApiSwipeDataView(LoginRequiredMixin, View):
+    """
+    [SOLID - OCP, LSP & DIP]
+    Menyuntikkan VibeAndDistanceMatchingStrategy ke SwipeMatchingService.
+    Jika ingin kembali mengurutkan berdasarkan jarak saja, cukup ganti ke
+    DistanceMatchingStrategy() tanpa mengubah isi SwipeMatchingService.
+    """
     def get(self, request, event_id):
-        matching_service = SwipeMatchingService(request.user, event_id)
+        matching_service = SwipeMatchingService(
+            request.user,
+            event_id,
+            strategy=VibeAndDistanceMatchingStrategy()
+        )
         buyers = matching_service.get_potential_matches()
 
         data = []
@@ -203,7 +222,9 @@ class ApiSwipeDataView(LoginRequiredMixin, View):
 
         return JsonResponse({'profiles': data})
 
+
 class ApiSendFriendRequestView(LoginRequiredMixin, View):
+    """[SOLID - SRP | EXCEPTION HANDLING] Menangkap KonserKUException dari FriendRequestService."""
     def post(self, request, event_id):
         try:
             data = json.loads(request.body)
@@ -211,29 +232,13 @@ class ApiSendFriendRequestView(LoginRequiredMixin, View):
             event = get_object_or_404(Event, id=event_id)
             receiver_user = get_object_or_404(User, id=receiver_id)
 
-            if request.user == receiver_user:
-                return JsonResponse({'error': 'Tidak valid'}, status=400)
-
-            existing_req = FriendRequest.objects.filter(
-                sender=receiver_user,
-                receiver=request.user,
-                event=event
-            ).first()
-
-            if existing_req:
-                existing_req.status = 'MUTUAL'
-                existing_req.save(update_fields=['status'])
-                return JsonResponse({'status': 'match', 'message': 'Cocok! (Mutual)'})
-            else:
-                obj, created = FriendRequest.objects.get_or_create(
-                    sender=request.user,
-                    receiver=receiver_user,
-                    event=event,
-                    defaults={'status': 'PENDING'}
-                )
-                return JsonResponse({'status': 'success', 'created': created})
+            result = FriendRequestService.send_swipe(request.user, receiver_user, event)
+            return JsonResponse(result)
+        except KonserKUException as e:
+            return JsonResponse({'error': e.message, 'code': e.code}, status=400)
         except Exception as e:
             return JsonResponse({'error': str(e)}, status=400)
+
 
 class ApiRespondFriendRequestView(LoginRequiredMixin, View):
     def post(self, request, request_id):
@@ -253,7 +258,9 @@ class ApiRespondFriendRequestView(LoginRequiredMixin, View):
         except Exception as e:
             return JsonResponse({'error': str(e)}, status=400)
 
+
 class ApiGetFriendRequestsView(LoginRequiredMixin, View):
+    """[OOP - ENKAPSULASI] Menggunakan helper method internal (_to_float, _format_requests)."""
     def _to_float(self, val):
         if val is None or val == '':
             return None
@@ -343,12 +350,14 @@ class ApiGetFriendRequestsView(LoginRequiredMixin, View):
         except Exception as e:
             return JsonResponse({'requests': [], 'error': str(e)}, status=200)
 
+
 class ApiMarkTutorialSeenView(LoginRequiredMixin, View):
     def post(self, request, event_id):
         event = get_object_or_404(Event, id=event_id)
         profile, _ = UserProfile.objects.get_or_create(user=request.user)
         profile.tutorial_seen_events.add(event)
         return JsonResponse({'status': 'success'})
+
 
 class ApiOcrKtpView(LoginRequiredMixin, View):
     def post(self, request):
@@ -369,8 +378,10 @@ class ApiOcrKtpView(LoginRequiredMixin, View):
         except Exception as e:
             return JsonResponse({'error': str(e)}, status=500)
 
+
 # ================= FITUR LUPA PASSWORD =================
 class ForgotPasswordView(View):
+    """[SOLID - SRP & DIP | EXCEPTION HANDLING] Menggunakan ulang FonnteWhatsAppNotifier."""
     def get(self, request):
         form = ForgotPasswordForm()
         return render(request, 'registration/forgot_password.html', {'form': form})
@@ -387,18 +398,17 @@ class ForgotPasswordView(View):
                 user.otp_created_at = timezone.now()
                 user.save()
 
-                fonnte_token = config('FONNTE_TOKEN') 
+                notifier = FonnteWhatsAppNotifier()
                 try:
-                    response = requests.post(
-                        'https://api.fonnte.com/send',
-                        headers={'Authorization': fonnte_token},
-                        data={
-                            'target': user.no_hp,
-                            'message': f'Kode OTP Reset Password KonserKU kamu adalah {otp}. JANGAN BERIKAN KODE INI KE SIAPAPUN. Berlaku selama 5 menit.'
-                        }
+                    notifier.send(
+                        target=user.no_hp,
+                        message=(
+                            f'Kode OTP Reset Password KonserKU kamu adalah {otp}. '
+                            'JANGAN BERIKAN KODE INI KE SIAPAPUN. Berlaku selama 5 menit.'
+                        )
                     )
-                except Exception:
-                    messages.error(request, "Sistem gagal mengirim pesan WhatsApp.")
+                except NotificationDeliveryException as e:
+                    messages.error(request, e.message)
                     return redirect('accounts:forgot_password')
 
                 request.session['reset_user_id'] = str(user.id)
@@ -406,6 +416,7 @@ class ForgotPasswordView(View):
             else:
                 messages.error(request, "Nomor WhatsApp tidak terdaftar dalam sistem.")
         return render(request, 'registration/forgot_password.html', {'form': form})
+
 
 class VerifyResetOTPView(View):
     def get(self, request):
@@ -417,7 +428,7 @@ class VerifyResetOTPView(View):
         user_id = request.session.get('reset_user_id')
         if not user_id:
             return redirect('accounts:forgot_password')
-            
+
         otp_input = request.POST.get('otp')
         user = get_object_or_404(User, id=user_id)
 
@@ -430,11 +441,12 @@ class VerifyResetOTPView(View):
 
             user.otp_code = None
             user.save()
-            request.session['otp_verified_for_reset'] = True 
+            request.session['otp_verified_for_reset'] = True
             return redirect('accounts:set_new_password')
-            
+
         messages.error(request, "Kode OTP salah.")
         return render(request, 'registration/verify_reset_wa.html')
+
 
 class SetNewPasswordView(View):
     def get(self, request):
@@ -446,19 +458,19 @@ class SetNewPasswordView(View):
     def post(self, request):
         if not request.session.get('otp_verified_for_reset'):
             return redirect('accounts:login')
-            
+
         user_id = request.session.get('reset_user_id')
         user = get_object_or_404(User, id=user_id)
-        
+
         form = ResetPasswordForm(request.POST)
         if form.is_valid():
             user.set_password(form.cleaned_data['password'])
             user.save()
-            
+
             del request.session['reset_user_id']
             del request.session['otp_verified_for_reset']
-            
+
             messages.success(request, "Password berhasil diubah. Silakan login dengan password baru.")
             return redirect('accounts:login')
-            
+
         return render(request, 'registration/set_new_password.html', {'form': form})
